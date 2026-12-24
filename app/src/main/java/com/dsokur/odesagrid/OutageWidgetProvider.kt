@@ -6,8 +6,12 @@ import android.appwidget.AppWidgetProvider
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Paint
 import android.widget.RemoteViews
+import java.util.Calendar
 import java.util.concurrent.Executors
 
 class OutageWidgetProvider : AppWidgetProvider() {
@@ -88,6 +92,21 @@ class OutageWidgetProvider : AppWidgetProvider() {
                 "${state.sourceLabel} · ${state.updatedAt} · TAP TO SYNC"
             )
 
+            val cal = Calendar.getInstance()
+            val nowMinutes = cal.get(Calendar.HOUR_OF_DAY) * 60 + cal.get(Calendar.MINUTE)
+            val timelineIntervals = if (state.today.intervals.isNotEmpty()) {
+                state.today.intervals
+            } else {
+                state.tomorrow?.intervals.orEmpty()
+            }
+            val timelineBmp = buildTimelineBitmap(
+                widthPx = 600,
+                heightPx = 36,
+                intervals = timelineIntervals,
+                nowMinutes = nowMinutes
+            )
+            views.setImageViewBitmap(R.id.iv_timeline_bar, timelineBmp)
+
             val matrixRes = if (hasPower) {
                 R.drawable.glyph_matrix_ok
             } else {
@@ -108,11 +127,55 @@ class OutageWidgetProvider : AppWidgetProvider() {
 
             appWidgetManager.updateAppWidget(appWidgetId, views)
         } catch (_: Exception) {
-            // Запасний мінімальний рендер, щоб лаунчер не показував "Не вдається завантажити віджет"
             val fallback = RemoteViews(context.packageName, R.layout.widget_outage)
             fallback.setImageViewResource(R.id.iv_glyph_matrix, R.drawable.glyph_matrix_ok)
             appWidgetManager.updateAppWidget(appWidgetId, fallback)
         }
+    }
+
+    private fun buildTimelineBitmap(
+        widthPx: Int,
+        heightPx: Int,
+        intervals: List<String>,
+        nowMinutes: Int
+    ): Bitmap {
+        val bmp = Bitmap.createBitmap(widthPx, heightPx, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bmp)
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+
+        val barTop = heightPx * 0.25f
+        val barBottom = heightPx * 0.75f
+
+        paint.color = Color.parseColor("#3A3A3D")
+        canvas.drawRoundRect(0f, barTop, widthPx.toFloat(), barBottom, 6f, 6f, paint)
+
+        paint.color = Color.parseColor("#C94A4A")
+        for (item in intervals) {
+            val parts = item.split("–", "-")
+            if (parts.size == 2) {
+                val start = parseMinutes(parts[0].trim())
+                val end = parseMinutes(parts[1].trim())
+                if (start != null && end != null && end > start) {
+                    val left = (start / 1440f) * widthPx
+                    val right = (end / 1440f) * widthPx
+                    canvas.drawRect(left, barTop, right, barBottom, paint)
+                }
+            }
+        }
+
+        val markerX = (nowMinutes.coerceIn(0, 1440) / 1440f) * widthPx
+        paint.color = Color.WHITE
+        canvas.drawRoundRect(markerX - 3f, 0f, markerX + 3f, heightPx.toFloat(), 3f, 3f, paint)
+
+        return bmp
+    }
+
+    private fun parseMinutes(hhmm: String): Int? {
+        val parts = hhmm.split(":")
+        if (parts.size != 2) return null
+        val h = parts[0].toIntOrNull() ?: return null
+        val m = parts[1].toIntOrNull() ?: return null
+        return h * 60 + m
     }
 
     companion object {
