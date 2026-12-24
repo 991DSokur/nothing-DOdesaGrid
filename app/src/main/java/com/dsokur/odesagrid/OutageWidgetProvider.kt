@@ -21,13 +21,17 @@ class OutageWidgetProvider : AppWidgetProvider() {
     ) {
         val repo = ScheduleRepository(context)
         val cached = repo.loadCachedOrDefault()
-        appWidgetIds.forEach { id -> render(context, appWidgetManager, id, cached) }
+        appWidgetIds.forEach { id -> safeRender(context, appWidgetManager, id, cached) }
 
         io.execute {
-            val fresh = repo.fetchAndCache()
+            val fresh = try {
+                repo.fetchAndCache()
+            } catch (_: Exception) {
+                cached
+            }
             val mgr = AppWidgetManager.getInstance(context)
             val ids = mgr.getAppWidgetIds(ComponentName(context, OutageWidgetProvider::class.java))
-            ids.forEach { id -> render(context, mgr, id, fresh) }
+            ids.forEach { id -> safeRender(context, mgr, id, fresh) }
         }
     }
 
@@ -40,46 +44,75 @@ class OutageWidgetProvider : AppWidgetProvider() {
         }
     }
 
-    private fun render(
+    private fun safeRender(
         context: Context,
         appWidgetManager: AppWidgetManager,
         appWidgetId: Int,
-        schedule: Any
+        state: WidgetState
     ) {
-        val views = RemoteViews(context.packageName, R.layout.widget_outage)
+        try {
+            val views = RemoteViews(context.packageName, R.layout.widget_outage)
 
-        val rawText = schedule.toString().lowercase()
-        val hasPower = when {
-            rawText.contains("haspower=true") || rawText.contains("isoutage=false") -> true
-            rawText.contains("haspower=false") || rawText.contains("isoutage=true") -> false
-            rawText.contains("status=ok") || rawText.contains("ok") -> true
-            else -> false
+            val nextSlot = state.tomorrow?.intervals?.firstOrNull()
+                ?: state.today.intervals.firstOrNull()
+                ?: "NO DATA"
+
+            val hasOutageNow = state.today.emergency || state.today.intervals.isNotEmpty()
+            val hasPower = !hasOutageNow
+
+            views.setTextViewText(R.id.tv_title, "ODESA // 5.1")
+            views.setTextViewText(R.id.tv_next_slot, nextSlot)
+            views.setTextViewText(
+                R.id.tv_status_dot,
+                if (hasPower) "● OK" else "● OUT"
+            )
+            views.setTextColor(
+                R.id.tv_status_dot,
+                if (hasPower) Color.parseColor("#F5B027") else Color.parseColor("#E03A2F")
+            )
+
+            val summary = buildString {
+                append(state.today.date.takeLast(5).replace('-', '.'))
+                append(": ")
+                append(if (state.today.intervals.isEmpty()) "OK" else state.today.intervals.first())
+                state.tomorrow?.let { tmw ->
+                    append(" | ")
+                    append(tmw.date.takeLast(5).replace('-', '.'))
+                    append(": ")
+                    append(if (tmw.intervals.isEmpty()) "OK" else tmw.intervals.first())
+                }
+            }
+            views.setTextViewText(R.id.tv_all_slots, summary)
+            views.setTextViewText(
+                R.id.tv_meta,
+                "${state.sourceLabel} · ${state.updatedAt} · TAP TO SYNC"
+            )
+
+            val matrixRes = if (hasPower) {
+                R.drawable.glyph_matrix_ok
+            } else {
+                R.drawable.glyph_matrix_outage
+            }
+            views.setImageViewResource(R.id.iv_glyph_matrix, matrixRes)
+
+            val refreshIntent = Intent(context, OutageWidgetProvider::class.java).apply {
+                action = ACTION_REFRESH
+            }
+            val pendingIntent = PendingIntent.getBroadcast(
+                context,
+                appWidgetId,
+                refreshIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            views.setOnClickPendingIntent(R.id.widget_root, pendingIntent)
+
+            appWidgetManager.updateAppWidget(appWidgetId, views)
+        } catch (_: Exception) {
+            // Запасний мінімальний рендер, щоб лаунчер не показував "Не вдається завантажити віджет"
+            val fallback = RemoteViews(context.packageName, R.layout.widget_outage)
+            fallback.setImageViewResource(R.id.iv_glyph_matrix, R.drawable.glyph_matrix_ok)
+            appWidgetManager.updateAppWidget(appWidgetId, fallback)
         }
-
-        val matrixRes = if (hasPower) {
-            R.drawable.glyph_matrix_ok
-        } else {
-            R.drawable.glyph_matrix_outage
-        }
-
-        views.setImageViewResource(R.id.iv_glyph_matrix, matrixRes)
-        views.setTextColor(
-            R.id.tv_status_dot,
-            if (hasPower) Color.parseColor("#F5B027") else Color.parseColor("#E03A2F")
-        )
-
-        val refreshIntent = Intent(context, OutageWidgetProvider::class.java).apply {
-            action = ACTION_REFRESH
-        }
-        val pendingIntent = PendingIntent.getBroadcast(
-            context,
-            appWidgetId,
-            refreshIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-        views.setOnClickPendingIntent(R.id.widget_root, pendingIntent)
-
-        appWidgetManager.updateAppWidget(appWidgetId, views)
     }
 
     companion object {
